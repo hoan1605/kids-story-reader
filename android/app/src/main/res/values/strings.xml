@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Bé Nghe Thơ &amp; Kể Chuyện</string>
+    <string name="title_activity_main">Bé Nghe Thơ &amp; Kể Chuyện</string>
+    <string name="package_name">vn.benghetho.app</string>
+    <string name="custom_url_scheme">vn.benghetho.app</string>
+</resources>
