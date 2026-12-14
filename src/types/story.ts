@@ -2,6 +2,22 @@ export type ThemeColor = 'amber' | 'emerald' | 'sky' | 'rose';
 export type StoryCategory = 'poem' | 'story';
 export type TtsVoice = 'Aoede' | 'Kore' | 'Leda' | 'Zephyr';
 export type SpeechRate = 0.85 | 1 | 1.15;
+export type FamilyRole = 'mom' | 'dad' | 'grandma' | 'grandpa';
+export type ReadingStyle = 'warm' | 'lullaby' | 'cheerful';
+
+export interface FamilyProfileMeta {
+  role: FamilyRole;
+  label: string;
+  shortLabel: string;
+  emoji: string;
+}
+
+export const FAMILY_PROFILES: FamilyProfileMeta[] = [
+  { role: 'mom', label: 'Giọng Mẹ', shortLabel: 'Mẹ', emoji: '👩' },
+  { role: 'dad', label: 'Giọng Bố', shortLabel: 'Bố', emoji: '👨' },
+  { role: 'grandma', label: 'Giọng Bà', shortLabel: 'Bà', emoji: '👵' },
+  { role: 'grandpa', label: 'Giọng Ông', shortLabel: 'Ông', emoji: '👴' },
+];
 
 export interface PoemLine {
   text: string;
@@ -43,11 +59,23 @@ export interface AudioCacheRecord {
   createdAt: number;
 }
 
+export interface FamilyRecordingRecord {
+  id: string; // `${bookId}:${mode}:${role}`
+  bookId: string;
+  mode: 'poem' | 'story';
+  role: FamilyRole;
+  blob: Blob;
+  mimeType: string;
+  duration: number;
+  createdAt: number;
+}
+
 export interface AppSettings {
   apiKey: string;
   visionModel: string;
   ttsModel: string;
   ttsVoice: TtsVoice;
+  readingStyle: ReadingStyle;
   speechRate: SpeechRate;
   bgMusicEnabled: boolean;
   preferOfflineSpeech: boolean;
@@ -58,6 +86,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   visionModel: 'gemini-2.5-flash',
   ttsModel: 'gemini-2.5-flash-preview-tts',
   ttsVoice: 'Aoede',
+  readingStyle: 'warm',
   speechRate: 1,
   bgMusicEnabled: true,
   preferOfflineSpeech: false,

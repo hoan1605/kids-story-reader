@@ -10,7 +10,7 @@ import {
   Smartphone,
   Volume2,
 } from 'lucide-react';
-import type { AppSettings, TtsVoice } from '../types/story';
+import type { AppSettings, ReadingStyle, TtsVoice } from '../types/story';
 import { GEM_PROMPT_FOR_COPY } from '../services/geminiVision';
 
 interface SettingsModalProps {
@@ -25,6 +25,12 @@ const VOICES: { value: TtsVoice; label: string; desc: string }[] = [
   { value: 'Kore', label: 'Kore (Vui tươi trong trẻo)', desc: 'Sáng rõ, vui nhộn khi đọc thơ' },
   { value: 'Leda', label: 'Leda (Kể chuyện ru ngủ)', desc: 'Nhẹ nhàng, êm ái trước giờ đi ngủ' },
   { value: 'Zephyr', label: 'Zephyr (Tự nhiên)', desc: 'Nhịp điệu tự nhiên, dễ nghe' },
+];
+
+const READING_STYLES: { value: ReadingStyle; label: string; desc: string }[] = [
+  { value: 'warm', label: '💛 Ấm áp mầm non', desc: 'Ngắt nhịp thơ rõ, dịu dàng' },
+  { value: 'lullaby', label: '🌙 Êm dịu ru ngủ', desc: 'Chậm rãi, thủ thỉ trước giờ ngủ' },
+  { value: 'cheerful', label: '🎈 Vui tươi rộn ràng', desc: 'Tươi vui, nhấn nhá sinh động' },
 ];
 
 export function SettingsModal({ open, settings, onClose, onSave }: SettingsModalProps) {
@@ -133,6 +139,33 @@ export function SettingsModal({ open, settings, onClose, onSave }: SettingsModal
                   >
                     <div className="text-sm font-bold text-slate-800">{v.label}</div>
                     <div className="text-[11px] text-slate-500">{v.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Reading Style Selection */}
+          <div>
+            <label className="mb-2 block text-sm font-bold text-slate-800">
+              Phong cách đọc thơ & kể chuyện (AI)
+            </label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {READING_STYLES.map((st) => {
+                const selected = (draft.readingStyle || 'warm') === st.value;
+                return (
+                  <button
+                    key={st.value}
+                    type="button"
+                    onClick={() => setDraft({ ...draft, readingStyle: st.value })}
+                    className={`rounded-2xl border-2 p-2.5 text-left transition active:scale-95 ${
+                      selected
+                        ? 'border-amber-400 bg-amber-50'
+                        : 'border-slate-100 bg-slate-50 hover:border-slate-200'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold text-slate-800">{st.label}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">{st.desc}</div>
                   </button>
                 );
               })}

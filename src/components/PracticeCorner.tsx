@@ -58,6 +58,7 @@ export function PracticeCorner({
           kind: `prompt-${index}`,
           text: fullSpeech,
           voice: settings.ttsVoice,
+          readingStyle: settings.readingStyle,
           model: settings.ttsModel,
         });
         setLoadingIdx(null);

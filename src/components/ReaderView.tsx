@@ -12,9 +12,19 @@ import {
   SkipForward,
   CheckCircle2,
   WifiOff,
+  Mic,
+  Heart,
 } from 'lucide-react';
-import type { AppSettings, BookRecord, SpeechRate } from '../types/story';
+import {
+  FAMILY_PROFILES,
+  type AppSettings,
+  type BookRecord,
+  type FamilyRecordingRecord,
+  type FamilyRole,
+  type SpeechRate,
+} from '../types/story';
 import { getPalette } from '../utils/theme';
+import { getFamilyRecordings } from '../services/db';
 import { getOrGenerateGeminiTts } from '../services/geminiTts';
 import {
   speakLinesSequentially,
@@ -24,6 +34,7 @@ import {
 import { soundEngine } from '../services/soundEngine';
 import { sanitizeFilename, triggerBlobDownload } from '../utils/wavEncoder';
 import { PracticeCorner } from './PracticeCorner';
+import { FamilyVoicePanel } from './FamilyVoicePanel';
 
 interface ReaderViewProps {
   book: BookRecord;
@@ -57,8 +68,11 @@ export function ReaderView({
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [activeLineIdx, setActiveLineIdx] = useState<number>(-1);
   const [statusLabel, setStatusLabel] = useState<string>('Chạm nút Phát để nghe');
-  const [audioSourceKind, setAudioSourceKind] = useState<'ai' | 'offline' | null>(null);
+  const [audioSourceKind, setAudioSourceKind] = useState<'ai' | 'offline' | 'family' | null>(null);
   const [cachedWavBlob, setCachedWavBlob] = useState<Blob | null>(null);
+  const [familyRecordings, setFamilyRecordings] = useState<FamilyRecordingRecord[]>([]);
+  const [selectedVoiceSource, setSelectedVoiceSource] = useState<'auto' | FamilyRole>('auto');
+  const [showRecorder, setShowRecorder] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -101,6 +115,37 @@ export function ReaderView({
       }
     };
   }, [book.id, stopAllPlayback]);
+
+  // Load family voice recordings for current book & mode
+  const refreshFamilyRecordings = useCallback(
+    async (preferRole?: FamilyRole) => {
+      const list = await getFamilyRecordings(book.id, mode);
+      setFamilyRecordings(list);
+      if (preferRole && list.some((r) => r.role === preferRole)) {
+        setSelectedVoiceSource(preferRole);
+      } else if (
+        selectedVoiceSource !== 'auto' &&
+        !list.some((r) => r.role === selectedVoiceSource)
+      ) {
+        setSelectedVoiceSource('auto');
+      }
+    },
+    [book.id, mode, selectedVoiceSource]
+  );
+
+  useEffect(() => {
+    let active = true;
+    void getFamilyRecordings(book.id, mode).then((list) => {
+      if (!active) return;
+      setFamilyRecordings(list);
+      setSelectedVoiceSource((prev) =>
+        prev !== 'auto' && !list.some((r) => r.role === prev) ? 'auto' : prev
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [book.id, mode]);
 
   // Keep playbackRate updated live
   useEffect(() => {
@@ -176,14 +221,88 @@ export function ReaderView({
     [book.lines, book.storyAdaptation, settings.speechRate, onTrackEnded]
   );
 
+  const playAudioBlob = useCallback(
+    async (
+      blob: Blob,
+      targetMode: ContentMode,
+      sourceKind: 'ai' | 'family',
+      playingText: string,
+      endedText: string
+    ) => {
+      setAudioSourceKind(sourceKind);
+
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+      }
+      const url = URL.createObjectURL(blob);
+      audioUrlRef.current = url;
+
+      const audio = new Audio(url);
+      audio.playbackRate = settings.speechRate;
+      audioRef.current = audio;
+
+      audio.ontimeupdate = () => {
+        if (targetMode !== 'poem' || !audio.duration || !Number.isFinite(audio.duration)) return;
+        const titleFraction = sourceKind === 'ai' ? 0.08 : 0.02;
+        const progress = audio.currentTime / audio.duration;
+        if (progress < titleFraction) {
+          setActiveLineIdx(0);
+          return;
+        }
+        const adjusted = (progress - titleFraction) / (1 - titleFraction);
+        const idx = lineTimings.findIndex((t) => adjusted >= t.start && adjusted < t.end);
+        if (idx >= 0) {
+          setActiveLineIdx(idx);
+        }
+      };
+
+      audio.onended = () => {
+        setIsPlaying(false);
+        setActiveLineIdx(-1);
+        soundEngine.stopLullaby();
+        setStatusLabel(endedText);
+        onTrackEnded?.();
+      };
+
+      setIsLoadingAudio(false);
+      setIsPlaying(true);
+      setStatusLabel(playingText);
+
+      await audio.play();
+    },
+    [settings.speechRate, lineTimings, onTrackEnded]
+  );
+
   const startPlayback = useCallback(
-    async (targetMode: ContentMode) => {
+    async (targetMode: ContentMode, overrideVoice?: 'auto' | FamilyRole) => {
       stopAllPlayback();
+
+      const voiceChoice = overrideVoice ?? selectedVoiceSource;
+      if (voiceChoice !== 'auto') {
+        const rec = familyRecordings.find(
+          (r) => r.role === voiceChoice && r.mode === targetMode
+        );
+        if (rec) {
+          const profile = FAMILY_PROFILES.find((p) => p.role === voiceChoice);
+          try {
+            await playAudioBlob(
+              rec.blob,
+              targetMode,
+              'family',
+              `Đang phát ${profile?.label ?? 'giọng người thân'} ❤️`,
+              `Đã nghe xong ${profile?.label ?? 'bản thu'} ❤️`
+            );
+            return;
+          } catch {
+            setStatusLabel('Không phát được bản thu – chuyển sang giọng đọc mặc định');
+          }
+        }
+      }
 
       const fullText =
         targetMode === 'poem'
-          ? `${book.title}. ${book.lines.map((l) => l.text).join('.\n')}`
-          : `${book.title}. ${book.storyAdaptation}`;
+          ? `${book.title}.\n\n${book.lines.map((l) => l.text).join('\n')}`
+          : `${book.title}.\n\n${book.storyAdaptation}`;
 
       const useGemini =
         Boolean(settings.apiKey.trim()) &&
@@ -196,7 +315,7 @@ export function ReaderView({
           !navigator.onLine
             ? 'Mất mạng – đang dùng giọng offline'
             : !settings.apiKey.trim()
-              ? 'Chế độ Demo – đang dùng giọng thiết bị'
+              ? 'Đang dùng giọng thiết bị (thêm API Key hoặc thu âm để hay hơn)'
               : 'Đang đọc bằng giọng thiết bị'
         );
         return;
@@ -212,55 +331,20 @@ export function ReaderView({
           kind: targetMode,
           text: fullText,
           voice: settings.ttsVoice,
+          readingStyle: settings.readingStyle,
           model: settings.ttsModel,
         });
 
         setCachedWavBlob(res.blob);
-        setAudioSourceKind('ai');
-
-        if (audioUrlRef.current) {
-          URL.revokeObjectURL(audioUrlRef.current);
-        }
-        const url = URL.createObjectURL(res.blob);
-        audioUrlRef.current = url;
-
-        const audio = new Audio(url);
-        audio.playbackRate = settings.speechRate;
-        audioRef.current = audio;
-
-        audio.ontimeupdate = () => {
-          if (targetMode !== 'poem' || !audio.duration) return;
-          // Reserve first ~10% for title reading, rest proportional to poem lines
-          const titleFraction = 0.08;
-          const progress = audio.currentTime / audio.duration;
-          if (progress < titleFraction) {
-            setActiveLineIdx(0);
-            return;
-          }
-          const adjusted = (progress - titleFraction) / (1 - titleFraction);
-          const idx = lineTimings.findIndex((t) => adjusted >= t.start && adjusted < t.end);
-          if (idx >= 0) {
-            setActiveLineIdx(idx);
-          }
-        };
-
-        audio.onended = () => {
-          setIsPlaying(false);
-          setActiveLineIdx(-1);
-          soundEngine.stopLullaby();
-          setStatusLabel(res.fromCache ? 'Đã lưu offline ✓' : 'Đọc xong rồi! Bé ngoan quá!');
-          onTrackEnded?.();
-        };
-
-        setIsLoadingAudio(false);
-        setIsPlaying(true);
-        setStatusLabel(
+        await playAudioBlob(
+          res.blob,
+          targetMode,
+          'ai',
           res.fromCache
             ? 'Đang phát giọng AI (đã lưu offline ✓)'
-            : 'Đang phát giọng đọc AI tiếng Việt'
+            : 'Đang phát giọng đọc AI tiếng Việt',
+          res.fromCache ? 'Đã lưu offline ✓' : 'Đọc xong rồi! Bé ngoan quá!'
         );
-
-        await audio.play();
       } catch (err) {
         setIsLoadingAudio(false);
         const msg = err instanceof Error ? err.message : '';
@@ -272,11 +356,12 @@ export function ReaderView({
     },
     [
       stopAllPlayback,
+      selectedVoiceSource,
+      familyRecordings,
+      playAudioBlob,
       book,
       settings,
-      lineTimings,
       playWithWebSpeechFallback,
-      onTrackEnded,
     ]
   );
 
@@ -347,6 +432,7 @@ export function ReaderView({
         kind: mode,
         text: fullText,
         voice: settings.ttsVoice,
+        readingStyle: settings.readingStyle,
         model: settings.ttsModel,
       });
       setCachedWavBlob(res.blob);
@@ -482,7 +568,9 @@ export function ReaderView({
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-              {audioSourceKind === 'ai' ? (
+              {audioSourceKind === 'family' ? (
+                <Heart className="h-3.5 w-3.5 shrink-0 fill-rose-500 text-rose-500" />
+              ) : audioSourceKind === 'ai' ? (
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
               ) : audioSourceKind === 'offline' ? (
                 <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
@@ -492,6 +580,62 @@ export function ReaderView({
               <span className="truncate">{statusLabel}</span>
             </div>
           </div>
+        </div>
+
+        {/* Voice Source Pills: AI/System + Recorded Family Voices + Record button */}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            onClick={() => {
+              stopAllPlayback();
+              setSelectedVoiceSource('auto');
+              setStatusLabel('Đã chọn giọng AI / Thiết bị');
+            }}
+            className={`inline-flex min-h-[38px] items-center gap-1 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
+              selectedVoiceSource === 'auto'
+                ? 'border-amber-400 bg-amber-50 text-amber-900'
+                : 'border-slate-100 bg-slate-50 text-slate-600'
+            }`}
+          >
+            ✨ {settings.apiKey.trim() ? 'Cô giáo AI' : 'Giọng máy'}
+          </button>
+
+          {familyRecordings.map((rec) => {
+            const profile = FAMILY_PROFILES.find((p) => p.role === rec.role);
+            if (!profile) return null;
+            const active = selectedVoiceSource === rec.role;
+            return (
+              <button
+                key={rec.id}
+                type="button"
+                onClick={() => {
+                  setSelectedVoiceSource(rec.role);
+                  void startPlayback(mode, rec.role);
+                }}
+                className={`inline-flex min-h-[38px] items-center gap-1 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
+                  active
+                    ? 'border-rose-400 bg-rose-50 text-rose-800'
+                    : 'border-rose-100 bg-white text-slate-700 hover:border-rose-200'
+                }`}
+              >
+                <span>{profile.emoji}</span>
+                {profile.label}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setShowRecorder((s) => !s)}
+            className={`ml-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
+              showRecorder
+                ? 'border-rose-400 bg-rose-500 text-white'
+                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            Thu giọng nhà
+          </button>
         </div>
 
         {/* Speed + Music Box + Download WAV */}
@@ -541,6 +685,22 @@ export function ReaderView({
           </div>
         </div>
       </div>
+
+      {/* Family Voice Recorder Drawer (above poem lines so parents can read while recording) */}
+      {showRecorder && (
+        <FamilyVoicePanel
+          bookId={book.id}
+          mode={mode}
+          recordings={familyRecordings}
+          onRecordingsChanged={refreshFamilyRecordings}
+          onSelectRoleToPlay={(role) => {
+            setSelectedVoiceSource(role);
+            void startPlayback(mode, role);
+          }}
+          onPauseMainAudio={stopAllPlayback}
+          onClose={() => setShowRecorder(false)}
+        />
+      )}
 
       {/* Main Content Area: Poem Lines OR Story Adaptation */}
       {mode === 'poem' ? (
