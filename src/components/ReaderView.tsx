@@ -134,6 +134,12 @@ export function ReaderView({
       setStatusLabel(reasonNote || 'Đang đọc bằng giọng thiết bị (Offline)');
       setIsPlaying(true);
 
+      let hadError = false;
+      const handleSpeechError = (errMsg: string) => {
+        hadError = true;
+        setStatusLabel(errMsg);
+      };
+
       if (targetMode === 'poem') {
         const texts = book.lines.map((l) => l.text);
         stopWebSpeechRef.current = speakLinesSequentially(
@@ -144,17 +150,27 @@ export function ReaderView({
             setIsPlaying(false);
             setActiveLineIdx(-1);
             soundEngine.stopLullaby();
-            setStatusLabel('Đã đọc xong bài thơ');
+            if (!hadError) {
+              setStatusLabel('Đã đọc xong bài thơ');
+            }
             onTrackEnded?.();
-          }
+          },
+          handleSpeechError
         );
       } else {
-        speakSingleText(book.storyAdaptation, settings.speechRate, () => {
-          setIsPlaying(false);
-          soundEngine.stopLullaby();
-          setStatusLabel('Đã kể xong câu chuyện');
-          onTrackEnded?.();
-        });
+        speakSingleText(
+          book.storyAdaptation,
+          settings.speechRate,
+          () => {
+            setIsPlaying(false);
+            soundEngine.stopLullaby();
+            if (!hadError) {
+              setStatusLabel('Đã kể xong câu chuyện');
+            }
+            onTrackEnded?.();
+          },
+          handleSpeechError
+        );
       }
     },
     [book.lines, book.storyAdaptation, settings.speechRate, onTrackEnded]

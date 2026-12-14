@@ -46,3 +46,71 @@ jobs:
           name: kids-story-reader-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+  test-apk:
+    name: Automated APK Smoke Test (Android Emulator)
+    needs: build-apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: kids-story-reader-debug-apk
+          path: apk-artifact
+
+      - name: Enable KVM for fast Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run APK Smoke Test on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            set -e
+            mkdir -p test-results
+            adb logcat -c
+            adb install -r apk-artifact/app-debug.apk
+            adb shell am start -n vn.benghetho.app/.MainActivity
+            sleep 6
+
+            # Verify app is running and did not crash
+            PID=$(adb shell pidof vn.benghetho.app || true)
+            echo "App PID: $PID"
+            if [ -z "$PID" ]; then
+              echo "ERROR: App crashed on launch!"
+              adb logcat -d > test-results/logcat-crash.txt
+              exit 1
+            fi
+
+            # Capture home screen screenshot
+            adb exec-out screencap -p > test-results/01-home.png
+
+            # Dump UI hierarchy and logcat for inspection
+            adb shell uiautomator dump /sdcard/window_dump.xml || true
+            adb pull /sdcard/window_dump.xml test-results/window_dump.xml || true
+            adb logcat -d -s Capacitor Capacitor/Console AndroidRuntime TextToSpeech chromium > test-results/logcat.txt || true
+
+            # Fail if any uncaught Java crash occurred
+            if grep -q "FATAL EXCEPTION" test-results/logcat.txt; then
+              echo "FATAL EXCEPTION detected in logcat!"
+              cat test-results/logcat.txt
+              exit 1
+            fi
+
+            echo "APK smoke test passed!"
+
+      - name: Upload APK Test Report (Screenshots & Logcat)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-test-report
+          path: test-results/
+          retention-days: 14

@@ -1,13 +1,29 @@
+import { Capacitor } from '@capacitor/core';
+import { TextToSpeech } from '@capacitor-community/text-to-speech';
+
 /**
- * Offline / Free-Tier Fallback using browser's built-in Web Speech API (vi-VN).
+ * Offline / Free-Tier Fallback TTS:
+ * - On Android / iOS (Capacitor native): uses native OS TextToSpeech engine
+ *   via @capacitor-community/text-to-speech (because Android WebView does NOT
+ *   implement window.speechSynthesis).
+ * - On Web / PWA: uses browser's built-in Web Speech API (vi-VN).
  */
 
+function isNativePlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
 export function isWebSpeechSupported(): boolean {
+  if (isNativePlatform()) return true;
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
 function pickVietnameseVoice(): SpeechSynthesisVoice | null {
-  if (!isWebSpeechSupported()) return null;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   const viVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('vi'));
   if (viVoices.length === 0) return null;
@@ -20,17 +36,64 @@ function pickVietnameseVoice(): SpeechSynthesisVoice | null {
 }
 
 export function stopWebSpeech(): void {
-  if (isWebSpeechSupported()) {
+  if (isNativePlatform()) {
+    void TextToSpeech.stop().catch(() => {});
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
+  }
+}
+
+async function speakNativeUtterance(text: string, rate: number): Promise<void> {
+  try {
+    await TextToSpeech.speak({
+      text,
+      lang: 'vi-VN',
+      rate,
+      pitch: 1.05,
+      volume: 1.0,
+      category: 'playback',
+    });
+  } catch (err) {
+    // If vi-VN language pack is missing on the device, retry with device default language
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/language|locale|not supported/i.test(msg)) {
+      await TextToSpeech.speak({
+        text,
+        rate,
+        pitch: 1.05,
+        volume: 1.0,
+        category: 'playback',
+      });
+      return;
+    }
+    throw err;
   }
 }
 
 export function speakSingleText(
   text: string,
   rate = 1,
-  onEnd?: () => void
+  onEnd?: () => void,
+  onError?: (message: string) => void
 ): void {
-  if (!isWebSpeechSupported()) {
+  if (isNativePlatform()) {
+    void (async () => {
+      try {
+        await TextToSpeech.stop().catch(() => {});
+        await speakNativeUtterance(text, rate);
+        onEnd?.();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        onError?.(`Không phát được giọng máy Android (${msg}). Hãy kiểm tra Google Speech Services.`);
+        onEnd?.();
+      }
+    })();
+    return;
+  }
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    onError?.('Trình duyệt này không hỗ trợ đọc giọng offline.');
     onEnd?.();
     return;
   }
@@ -57,14 +120,53 @@ export function speakLinesSequentially(
   lines: string[],
   rate: number,
   onLineStart: (index: number) => void,
-  onComplete: () => void
+  onComplete: () => void,
+  onError?: (message: string) => void
 ): () => void {
-  if (!isWebSpeechSupported() || lines.length === 0) {
+  if (lines.length === 0) {
     onComplete();
     return () => {};
   }
 
   let cancelled = false;
+
+  if (isNativePlatform()) {
+    void (async () => {
+      try {
+        await TextToSpeech.stop().catch(() => {});
+        for (let idx = 0; idx < lines.length; idx++) {
+          if (cancelled) return;
+          onLineStart(idx);
+          await speakNativeUtterance(lines[idx], rate);
+          if (cancelled) return;
+          if (idx < lines.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 220));
+          }
+        }
+        if (!cancelled) {
+          onComplete();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          onError?.(`Lỗi giọng đọc Android: ${msg}`);
+          onComplete();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      void TextToSpeech.stop().catch(() => {});
+    };
+  }
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    onError?.('Thiết bị không hỗ trợ Web Speech API.');
+    onComplete();
+    return () => {};
+  }
+
   window.speechSynthesis.cancel();
 
   const speakAt = (idx: number) => {
