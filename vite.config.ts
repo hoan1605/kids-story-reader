@@ -9,6 +9,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: null,
       includeAssets: ['icon.svg', 'apple-touch-icon.svg'],
       manifest: {
         name: 'Bé Nghe Thơ & Kể Chuyện',
@@ -29,8 +30,19 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,mp3}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
+          {
+            urlPattern: /\/demo-voices\/.*\.mp3$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'demo-voices-cache',
+              expiration: {
+                maxEntries: 30,
+                maxAgeSeconds: 60 * 60 * 24 * 365
+              }
+            }
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
@@ -46,6 +58,20 @@ export default defineConfig({
       }
     })
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('@google/genai')) return 'vendor-genai';
+            if (id.includes('dexie')) return 'vendor-dexie';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('react/')) return 'vendor-react';
+          }
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     host: true

@@ -24,6 +24,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Custom Capacitor plugin that explicitly binds to Google TTS ("com.google.android.tts")
@@ -45,10 +47,19 @@ public class VietnameseTtsPlugin extends Plugin {
     private final List<Voice> viMaleVoices = new ArrayList<>();
     private final List<Voice> allViVoices = new ArrayList<>();
 
+    // Dedicated single-thread executor so Binder IPC to com.google.android.tts never stalls the UI/bridge thread
+    private final ExecutorService ttsExecutor = Executors.newSingleThreadExecutor();
+
+    // Cached TTS parameters to avoid redundant Binder IPC calls on every line of a poem
+    private boolean languageConfigured = false;
+    private String lastVoiceName = null;
+    private float lastRate = -1f;
+    private float lastPitch = -1f;
+
     @Override
     public void load() {
         super.load();
-        initTtsEngine();
+        ttsExecutor.execute(this::initTtsEngine);
     }
 
     private boolean isPackageInstalled(String packageName) {
@@ -219,9 +230,14 @@ public class VietnameseTtsPlugin extends Plugin {
         int res = tts.setLanguage(viLocale);
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
             Log.w(TAG, "vi-VN not supported on engine " + activeEngine + " (code=" + res + ")");
+            languageConfigured = false;
         } else {
+            languageConfigured = true;
             Log.i(TAG, "Vietnamese (vi-VN) language set successfully on " + activeEngine);
         }
+        lastVoiceName = null;
+        lastRate = -1f;
+        lastPitch = -1f;
 
         discoverVietnameseVoices();
 
@@ -271,32 +287,34 @@ public class VietnameseTtsPlugin extends Plugin {
 
     @PluginMethod
     public void getVoices(PluginCall call) {
-        if (isReady && allViVoices.isEmpty()) {
-            discoverVietnameseVoices();
-        }
-        JSArray arr = new JSArray();
-        for (Voice v : allViVoices) {
-            JSObject obj = new JSObject();
-            obj.put("name", v.getName());
-            obj.put("network", v.isNetworkConnectionRequired());
-            arr.put(obj);
-        }
-        JSObject ret = new JSObject();
-        ret.put("engine", activeEngine);
-        ret.put("voices", arr);
-        ret.put("maleCount", viMaleVoices.size());
-        ret.put("femaleCount", viFemaleVoices.size());
-        call.resolve(ret);
+        ttsExecutor.execute(() -> {
+            if (isReady && allViVoices.isEmpty()) {
+                discoverVietnameseVoices();
+            }
+            JSArray arr = new JSArray();
+            for (Voice v : allViVoices) {
+                JSObject obj = new JSObject();
+                obj.put("name", v.getName());
+                obj.put("network", v.isNetworkConnectionRequired());
+                arr.put(obj);
+            }
+            JSObject ret = new JSObject();
+            ret.put("engine", activeEngine);
+            ret.put("voices", arr);
+            ret.put("maleCount", viMaleVoices.size());
+            ret.put("femaleCount", viFemaleVoices.size());
+            call.resolve(ret);
+        });
     }
 
     @PluginMethod
     public void speak(PluginCall call) {
-        String text = call.getString("text", "");
-        float rate = call.getFloat("rate", 1.0f);
-        float pitch = call.getFloat("pitch", 1.05f);
-        float fallbackPitch = call.getFloat("fallbackPitch", pitch);
-        String persona = call.getString("persona", "teacher");
-        String gender = call.getString("gender", "female");
+        final String text = call.getString("text", "");
+        final float rate = call.getFloat("rate", 1.0f);
+        final float pitch = call.getFloat("pitch", 1.05f);
+        final float fallbackPitch = call.getFloat("fallbackPitch", pitch);
+        final String persona = call.getString("persona", "teacher");
+        final String gender = call.getString("gender", "female");
 
         if (text == null || text.trim().isEmpty()) {
             call.resolve();
@@ -308,64 +326,90 @@ public class VietnameseTtsPlugin extends Plugin {
             return;
         }
 
-        Locale viLocale = new Locale("vi", "VN");
-        tts.setLanguage(viLocale);
+        ttsExecutor.execute(() -> {
+            if (!isReady || tts == null) {
+                call.reject("TTS engine is not ready");
+                return;
+            }
 
-        float effectivePitch = pitch;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            Voice chosen = selectVoiceForPersona(persona, gender);
-            if (chosen != null) {
-                try {
-                    tts.setVoice(chosen);
-                    Log.d(TAG, "Using voice " + chosen.getName() + " for persona=" + persona + " pitch=" + effectivePitch);
-                } catch (Exception e) {
-                    Log.w(TAG, "setVoice failed: " + e.getMessage());
+            if (!languageConfigured) {
+                Locale viLocale = new Locale("vi", "VN");
+                int langRes = tts.setLanguage(viLocale);
+                languageConfigured =
+                    langRes != TextToSpeech.LANG_MISSING_DATA &&
+                    langRes != TextToSpeech.LANG_NOT_SUPPORTED;
+            }
+
+            float effectivePitch = pitch;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Voice chosen = selectVoiceForPersona(persona, gender);
+                if (chosen != null) {
+                    if (!chosen.getName().equals(lastVoiceName)) {
+                        try {
+                            tts.setVoice(chosen);
+                            lastVoiceName = chosen.getName();
+                            Log.d(TAG, "Switched voice to " + lastVoiceName + " for persona=" + persona);
+                        } catch (Exception e) {
+                            Log.w(TAG, "setVoice failed: " + e.getMessage());
+                            effectivePitch = fallbackPitch;
+                        }
+                    }
+                } else {
+                    if (!viFemaleVoices.isEmpty()) {
+                        Voice defaultFemale = viFemaleVoices.get(0);
+                        if (!defaultFemale.getName().equals(lastVoiceName)) {
+                            try {
+                                tts.setVoice(defaultFemale);
+                                lastVoiceName = defaultFemale.getName();
+                            } catch (Exception ignored) {}
+                        }
+                    }
                     effectivePitch = fallbackPitch;
                 }
-            } else {
-                // e.g. requested male voice on a device with only 1 female Vietnamese voice installed
-                if (!viFemaleVoices.isEmpty()) {
-                    try {
-                        tts.setVoice(viFemaleVoices.get(0));
-                    } catch (Exception ignored) {}
-                }
-                effectivePitch = fallbackPitch;
-                Log.d(TAG, "No distinct " + gender + " voice found; using fallbackPitch=" + effectivePitch + " for persona=" + persona);
             }
-        }
 
-        tts.setSpeechRate(rate);
-        tts.setPitch(effectivePitch);
+            if (Math.abs(rate - lastRate) > 0.001f) {
+                tts.setSpeechRate(rate);
+                lastRate = rate;
+            }
+            if (Math.abs(effectivePitch - lastPitch) > 0.001f) {
+                tts.setPitch(effectivePitch);
+                lastPitch = effectivePitch;
+            }
 
-        String utteranceId = UUID.randomUUID().toString();
-        pendingCalls.put(utteranceId, call);
+            String utteranceId = UUID.randomUUID().toString();
+            pendingCalls.put(utteranceId, call);
 
-        Bundle params = new Bundle();
-        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+            Bundle params = new Bundle();
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
 
-        int speakStatus = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
-        if (speakStatus != TextToSpeech.SUCCESS) {
-            pendingCalls.remove(utteranceId);
-            call.reject("Failed to queue TTS speech (status=" + speakStatus + ")");
-        }
+            int speakStatus = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
+            if (speakStatus != TextToSpeech.SUCCESS) {
+                pendingCalls.remove(utteranceId);
+                call.reject("Failed to queue TTS speech (status=" + speakStatus + ")");
+            }
+        });
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        if (tts != null) {
-            tts.stop();
-        }
-        for (PluginCall pending : pendingCalls.values()) {
-            JSObject ret = new JSObject();
-            ret.put("interrupted", true);
-            pending.resolve(ret);
-        }
-        pendingCalls.clear();
-        call.resolve();
+        ttsExecutor.execute(() -> {
+            if (tts != null) {
+                tts.stop();
+            }
+            for (PluginCall pending : pendingCalls.values()) {
+                JSObject ret = new JSObject();
+                ret.put("interrupted", true);
+                pending.resolve(ret);
+            }
+            pendingCalls.clear();
+            call.resolve();
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
+        ttsExecutor.shutdownNow();
         if (tts != null) {
             tts.stop();
             tts.shutdown();

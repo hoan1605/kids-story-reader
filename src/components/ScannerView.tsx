@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   ImagePlus,
@@ -13,7 +13,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import type { AppSettings, BookRecord, StoryData, ThemeColor } from '../types/story';
-import { fileToDataUrl, processBookImage } from '../utils/imageProcessor';
+import { processBookImage } from '../utils/imageProcessor';
 import { analyzeBookImage, parseManualStoryJson } from '../services/geminiVision';
 
 interface ScannerViewProps {
@@ -52,18 +52,31 @@ export function ScannerView({
   const [showJsonPaste, setShowJsonPaste] = useState(false);
   const [jsonInput, setJsonInput] = useState('');
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const objectUrlRef = useRef<string | null>(null);
+
+  const revokeRawObjectUrl = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeRawObjectUrl();
+    };
+  }, []);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMsg(null);
     setDraft(null);
     setRotation(0);
-    try {
-      const dataUrl = await fileToDataUrl(file);
-      setRawImageUrl(dataUrl);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không đọc được ảnh.');
-    }
+    revokeRawObjectUrl();
+    const url = URL.createObjectURL(file);
+    objectUrlRef.current = url;
+    setRawImageUrl(url);
     e.target.value = '';
   };
 
@@ -374,6 +387,7 @@ export function ScannerView({
               <button
                 type="button"
                 onClick={() => {
+                  revokeRawObjectUrl();
                   setRawImageUrl(null);
                   setRotation(0);
                   setErrorMsg(null);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
 import {
   ArrowLeft,
   Play,
@@ -37,8 +37,61 @@ import {
 } from '../services/webSpeechFallback';
 import { soundEngine } from '../services/soundEngine';
 import { sanitizeFilename, triggerBlobDownload } from '../utils/wavEncoder';
-import { PracticeCorner } from './PracticeCorner';
-import { FamilyVoicePanel } from './FamilyVoicePanel';
+
+const PracticeCorner = lazy(() =>
+  import('./PracticeCorner').then((m) => ({ default: m.PracticeCorner }))
+);
+const FamilyVoicePanel = lazy(() =>
+  import('./FamilyVoicePanel').then((m) => ({ default: m.FamilyVoicePanel }))
+);
+
+interface PoemLineButtonProps {
+  index: number;
+  icon: string;
+  text: string;
+  isHighlighted: boolean;
+  highlightBg: string;
+  highlightBorder: string;
+  onTap: (text: string, index: number) => void;
+  setButtonRef: (index: number, el: HTMLButtonElement | null) => void;
+}
+
+const PoemLineButton = memo(function PoemLineButton({
+  index,
+  icon,
+  text,
+  isHighlighted,
+  highlightBg,
+  highlightBorder,
+  onTap,
+  setButtonRef,
+}: PoemLineButtonProps) {
+  return (
+    <button
+      ref={(el) => setButtonRef(index, el)}
+      type="button"
+      onClick={() => onTap(text, index)}
+      className={`flex min-h-[58px] w-full items-center gap-3.5 rounded-2xl border-2 px-4 py-3 text-left transition-colors duration-150 active:opacity-85 ${
+        isHighlighted
+          ? `${highlightBg} ${highlightBorder}`
+          : 'border-transparent bg-slate-50/80'
+      }`}
+    >
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-2xl shadow-2xs">
+        {icon}
+      </span>
+      <span
+        className={`text-lg leading-snug sm:text-xl ${
+          isHighlighted
+            ? 'font-black text-slate-900'
+            : 'font-bold text-slate-700'
+        }`}
+      >
+        {text}
+      </span>
+    </button>
+  );
+});
 
 interface ReaderViewProps {
   book: BookRecord;
@@ -89,6 +142,11 @@ export function ReaderView({
   const audioUrlRef = useRef<string | null>(null);
   const stopWebSpeechRef = useRef<(() => void) | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastActiveLineRef = useRef<number>(-1);
+
+  const setLineButtonRef = useCallback((idx: number, el: HTMLButtonElement | null) => {
+    lineRefs.current[idx] = el;
+  }, []);
 
   // Proportional character weights for smooth line highlighting during full-poem audio playback
   const lineTimings = useMemo(() => {
@@ -112,6 +170,7 @@ export function ReaderView({
     stopWebSpeechRef.current = null;
     stopWebSpeech();
     soundEngine.stopLullaby();
+    lastActiveLineRef.current = -1;
     setIsPlaying(false);
     setActiveLineIdx(-1);
   }, []);
@@ -166,12 +225,18 @@ export function ReaderView({
     }
   }, [isPlaying, settings.bgMusicEnabled]);
 
-  // Auto-scroll highlighted line smoothly into view
+  // Auto-scroll highlighted line only when it goes outside visible viewport (avoids jank on low-end GPUs)
   useEffect(() => {
-    if (activeLineIdx >= 0 && lineRefs.current[activeLineIdx]) {
-      lineRefs.current[activeLineIdx]?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
+    if (activeLineIdx < 0) return;
+    const el = lineRefs.current[activeLineIdx];
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const topSafe = 76;
+    const bottomSafe = window.innerHeight - 96;
+    if (rect.top < topSafe || rect.bottom > bottomSafe) {
+      el.scrollIntoView({
+        behavior: 'auto',
+        block: 'center',
       });
     }
   }, [activeLineIdx]);
@@ -260,18 +325,21 @@ export function ReaderView({
         if (targetMode !== 'poem' || !audio.duration || !Number.isFinite(audio.duration)) return;
         const titleFraction = sourceKind === 'family' ? 0.02 : 0.12;
         const progress = audio.currentTime / audio.duration;
+        let nextIdx = -1;
         if (progress < titleFraction) {
-          setActiveLineIdx(0);
-          return;
+          nextIdx = 0;
+        } else {
+          const adjusted = (progress - titleFraction) / (1 - titleFraction);
+          nextIdx = lineTimings.findIndex((t) => adjusted >= t.start && adjusted < t.end);
         }
-        const adjusted = (progress - titleFraction) / (1 - titleFraction);
-        const idx = lineTimings.findIndex((t) => adjusted >= t.start && adjusted < t.end);
-        if (idx >= 0) {
-          setActiveLineIdx(idx);
+        if (nextIdx >= 0 && nextIdx !== lastActiveLineRef.current) {
+          lastActiveLineRef.current = nextIdx;
+          setActiveLineIdx(nextIdx);
         }
       };
 
       audio.onended = () => {
+        lastActiveLineRef.current = -1;
         setIsPlaying(false);
         setActiveLineIdx(-1);
         soundEngine.stopLullaby();
@@ -429,22 +497,29 @@ export function ReaderView({
     );
   };
 
-  const handleLineTap = (lineText: string, index: number) => {
-    stopAllPlayback();
-    soundEngine.playTapPop();
-    setActiveLineIdx(index);
-    setStatusLabel(`${activePersonaCfg.emoji} ${activePersonaCfg.shortLabel} đọc câu ${index + 1}...`);
-    speakSingleText(
-      lineText,
-      settings.speechRate,
-      () => {
-        setActiveLineIdx(-1);
-        setStatusLabel('Chạm vào câu bất kỳ để nghe lại');
-      },
-      undefined,
-      selectedPersona
-    );
-  };
+  const handleLineTap = useCallback(
+    (lineText: string, index: number) => {
+      stopAllPlayback();
+      soundEngine.playTapPop();
+      lastActiveLineRef.current = index;
+      setActiveLineIdx(index);
+      setStatusLabel(
+        `${activePersonaCfg.emoji} ${activePersonaCfg.shortLabel} đọc câu ${index + 1}...`
+      );
+      speakSingleText(
+        lineText,
+        settings.speechRate,
+        () => {
+          lastActiveLineRef.current = -1;
+          setActiveLineIdx(-1);
+          setStatusLabel('Chạm vào câu bất kỳ để nghe lại');
+        },
+        undefined,
+        selectedPersona
+      );
+    },
+    [stopAllPlayback, activePersonaCfg.emoji, activePersonaCfg.shortLabel, settings.speechRate, selectedPersona]
+  );
 
   const handleDownloadWav = async () => {
     if (cachedWavBlob) {
@@ -565,8 +640,8 @@ export function ReaderView({
           )}
         </div>
 
-        {/* Mode Switcher */}
-        <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-white/75 p-1.5 backdrop-blur-xs">
+        {/* Mode Switcher (no backdrop-blur for 60 FPS WebView) */}
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-white/95 p-1.5">
           <button
             type="button"
             onClick={() => handleSwitchMode('poem')}
@@ -618,7 +693,7 @@ export function ReaderView({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               {isPlaying && (
-                <div className="flex h-4 items-end gap-0.5" aria-hidden="true">
+                <div className="soundwave-wrap flex h-4 items-end gap-0.5" aria-hidden="true">
                   <span className={`w-1 h-full rounded-full ${palette.accentBg} animate-wave-1`} />
                   <span className={`w-1 h-full rounded-full ${palette.accentBg} animate-wave-2`} />
                   <span className={`w-1 h-full rounded-full ${palette.accentBg} animate-wave-3`} />
@@ -772,21 +847,23 @@ export function ReaderView({
         </div>
       </div>
 
-      {/* Family Voice Recorder Drawer (above poem lines so parents can read while recording) */}
+      {/* Family Voice Recorder Drawer (lazy-loaded only when opened) */}
       {showRecorder && (
-        <FamilyVoicePanel
-          bookId={book.id}
-          mode={mode}
-          initialRole={selectedPersona !== 'teacher' ? selectedPersona : 'mom'}
-          recordings={familyRecordings}
-          onRecordingsChanged={refreshFamilyRecordings}
-          onSelectRoleToPlay={(role) => {
-            onUpdateSettings({ voicePersona: role });
-            void startPlayback(mode, role);
-          }}
-          onPauseMainAudio={stopAllPlayback}
-          onClose={() => setShowRecorder(false)}
-        />
+        <Suspense fallback={null}>
+          <FamilyVoicePanel
+            bookId={book.id}
+            mode={mode}
+            initialRole={selectedPersona !== 'teacher' ? selectedPersona : 'mom'}
+            recordings={familyRecordings}
+            onRecordingsChanged={refreshFamilyRecordings}
+            onSelectRoleToPlay={(role) => {
+              onUpdateSettings({ voicePersona: role });
+              void startPlayback(mode, role);
+            }}
+            onPauseMainAudio={stopAllPlayback}
+            onClose={() => setShowRecorder(false)}
+          />
+        </Suspense>
       )}
 
       {/* Main Content Area: Poem Lines OR Story Adaptation */}
@@ -798,37 +875,19 @@ export function ReaderView({
             💡 Bé chạm vào bất kỳ dòng nào để nghe đọc riêng câu đó nhé!
           </p>
           <div className="space-y-2.5">
-            {book.lines.map((line, idx) => {
-              const isHighlighted = activeLineIdx === idx;
-              return (
-                <button
-                  key={`${idx}-${line.text}`}
-                  ref={(el) => {
-                    lineRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  onClick={() => handleLineTap(line.text, idx)}
-                  className={`flex min-h-[58px] w-full items-center gap-3.5 rounded-2xl border-2 px-4 py-3 text-left transition-all duration-200 active:scale-98 ${
-                    isHighlighted
-                      ? `${palette.highlightBg} ${palette.highlightBorder} scale-[1.03] shadow-md ring-4 ${palette.highlightRing}`
-                      : 'border-transparent bg-slate-50/70 hover:border-amber-200 hover:bg-amber-50/40'
-                  }`}
-                >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-2xl shadow-2xs">
-                    {line.icon}
-                  </span>
-                  <span
-                    className={`text-lg leading-snug sm:text-xl ${
-                      isHighlighted
-                        ? 'font-black text-slate-900'
-                        : 'font-bold text-slate-700'
-                    }`}
-                  >
-                    {line.text}
-                  </span>
-                </button>
-              );
-            })}
+            {book.lines.map((line, idx) => (
+              <PoemLineButton
+                key={`${idx}-${line.text}`}
+                index={idx}
+                icon={line.icon}
+                text={line.text}
+                isHighlighted={activeLineIdx === idx}
+                highlightBg={palette.highlightBg}
+                highlightBorder={palette.highlightBorder}
+                onTap={handleLineTap}
+                setButtonRef={setLineButtonRef}
+              />
+            ))}
           </div>
         </div>
       ) : (
@@ -846,13 +905,15 @@ export function ReaderView({
       )}
 
       {/* Interactive Practice Corner */}
-      <PracticeCorner
-        bookId={book.id}
-        prompts={book.interactivePrompts}
-        themeColor={book.themeColor}
-        settings={settings}
-        onPauseMainAudio={stopAllPlayback}
-      />
+      <Suspense fallback={null}>
+        <PracticeCorner
+          bookId={book.id}
+          prompts={book.interactivePrompts}
+          themeColor={book.themeColor}
+          settings={settings}
+          onPauseMainAudio={stopAllPlayback}
+        />
+      </Suspense>
     </div>
   );
 }

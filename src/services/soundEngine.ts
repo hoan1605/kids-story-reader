@@ -60,6 +60,17 @@ class SoundEngine {
     overtoneGain.connect(gain);
     gain.connect(ctx.destination);
 
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        overtone.disconnect();
+        overtoneGain.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+    };
+
     osc.start(now);
     overtone.start(now);
     osc.stop(now + duration + 0.05);

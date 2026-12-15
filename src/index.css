@@ -10,6 +10,10 @@
   h1, h2, h3, .font-display {
     font-family: 'Quicksand', 'Nunito', system-ui, sans-serif;
   }
+
+  button {
+    touch-action: manipulation;
+  }
 }
 
 @keyframes soundwave {
@@ -19,6 +23,18 @@
   50% {
     transform: scaleY(1);
   }
+}
+
+.soundwave-wrap {
+  contain: layout style paint;
+}
+
+.animate-wave-1,
+.animate-wave-2,
+.animate-wave-3,
+.animate-wave-4 {
+  will-change: transform;
+  transform-origin: bottom;
 }
 
 .animate-wave-1 {

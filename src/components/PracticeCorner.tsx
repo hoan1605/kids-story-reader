@@ -1,5 +1,4 @@
 import { useState, useRef } from 'react';
-import confetti from 'canvas-confetti';
 import { Sparkles, Volume2, Loader2 } from 'lucide-react';
 import type { AppSettings, InteractivePrompt, ThemeColor } from '../types/story';
 import { getPalette } from '../utils/theme';
@@ -40,11 +39,14 @@ export function PracticeCorner({
     setPraiseText(prompt.praiseMessage);
     soundEngine.playPraiseChime();
 
-    confetti({
-      particleCount: 45,
-      spread: 65,
-      origin: { y: 0.75 },
-      colors: ['#fbbf24', '#fb7185', '#34d399', '#38bdf8', '#a78bfa'],
+    void import('canvas-confetti').then(({ default: confetti }) => {
+      confetti({
+        particleCount: 24,
+        spread: 55,
+        origin: { y: 0.75 },
+        disableForReducedMotion: true,
+        colors: ['#fbbf24', '#fb7185', '#34d399', '#38bdf8', '#a78bfa'],
+      });
     });
 
     const fullSpeech = `${prompt.phraseToSpeak}. ${prompt.praiseMessage}`;
@@ -124,10 +126,10 @@ export function PracticeCorner({
               key={`${prompt.label}-${idx}`}
               type="button"
               onClick={() => handlePracticeClick(prompt, idx)}
-              className={`group flex min-h-[104px] flex-col items-center justify-center rounded-3xl border-2 p-4 text-center transition-all duration-200 active:scale-95 ${
+              className={`group flex min-h-[104px] flex-col items-center justify-center rounded-3xl border-2 p-4 text-center transition-colors duration-150 active:opacity-85 ${
                 isActive
-                  ? `${palette.highlightBg} ${palette.highlightBorder} ring-4 ${palette.highlightRing} scale-[1.02]`
-                  : `border-slate-100 ${palette.softBg} hover:border-amber-300 hover:shadow-md`
+                  ? `${palette.highlightBg} ${palette.highlightBorder}`
+                  : `border-slate-100 ${palette.softBg}`
               }`}
             >
               <span className="mb-1.5 text-3xl transition-transform group-hover:scale-110">
