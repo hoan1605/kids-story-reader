@@ -22,8 +22,10 @@ interface SettingsModalProps {
 
 const VOICES: { value: TtsVoice; label: string; desc: string }[] = [
   { value: 'Aoede', label: 'Aoede (Cô giáo ấm áp)', desc: 'Dịu dàng, truyền cảm – khuyên dùng cho bé' },
-  { value: 'Kore', label: 'Kore (Vui tươi trong trẻo)', desc: 'Sáng rõ, vui nhộn khi đọc thơ' },
-  { value: 'Leda', label: 'Leda (Kể chuyện ru ngủ)', desc: 'Nhẹ nhàng, êm ái trước giờ đi ngủ' },
+  { value: 'Kore', label: 'Kore (Vui tươi / Giọng Bà)', desc: 'Sáng rõ, hiền từ khi kể chuyện' },
+  { value: 'Leda', label: 'Leda (Giọng Mẹ ru ngủ)', desc: 'Nhẹ nhàng, êm ái như mẹ đọc' },
+  { value: 'Orus', label: 'Orus (Giọng Bố trầm ấm)', desc: 'Giọng nam ấm áp, rõ ràng' },
+  { value: 'Charon', label: 'Charon (Giọng Ông hiền hậu)', desc: 'Giọng nam trầm, khoan thai' },
   { value: 'Zephyr', label: 'Zephyr (Tự nhiên)', desc: 'Nhịp điệu tự nhiên, dễ nghe' },
 ];
 

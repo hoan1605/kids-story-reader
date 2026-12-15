@@ -58,6 +58,7 @@ export function PracticeCorner({
           kind: `prompt-${index}`,
           text: fullSpeech,
           voice: settings.ttsVoice,
+          persona: settings.voicePersona,
           readingStyle: settings.readingStyle,
           model: settings.ttsModel,
         });
@@ -78,9 +79,15 @@ export function PracticeCorner({
       }
     }
 
-    speakSingleText(fullSpeech, settings.speechRate, () => {
-      setActiveIdx(null);
-    });
+    speakSingleText(
+      fullSpeech,
+      settings.speechRate,
+      () => {
+        setActiveIdx(null);
+      },
+      undefined,
+      settings.voicePersona
+    );
   };
 
   return (

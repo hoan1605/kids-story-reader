@@ -1,20 +1,33 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
+import { getPersonaConfig, type VoicePersona } from '../types/story';
 
 interface VietnameseTtsPlugin {
-  speak(options: { text: string; rate?: number; pitch?: number }): Promise<{ engine?: string; interrupted?: boolean }>;
+  speak(options: {
+    text: string;
+    rate?: number;
+    pitch?: number;
+    fallbackPitch?: number;
+    persona?: string;
+    gender?: 'female' | 'male';
+  }): Promise<{ engine?: string; interrupted?: boolean }>;
   stop(): Promise<void>;
+  getVoices(): Promise<{
+    engine: string;
+    voices: { name: string; network: boolean }[];
+    maleCount: number;
+    femaleCount: number;
+  }>;
 }
 
 const VietnameseTts = registerPlugin<VietnameseTtsPlugin>('VietnameseTts');
 
 /**
- * Offline / Free-Tier Fallback TTS:
- * - On Android (Capacitor native): uses our custom VietnameseTtsPlugin which explicitly
- *   binds to Google TTS (com.google.android.tts) for Vietnamese (vi-VN), bypassing
- *   OEM engines like Samsung TTS (com.samsung.SMT) without requiring user settings changes.
- * - On iOS (Capacitor native): uses @capacitor-community/text-to-speech.
- * - On Web / PWA: uses browser's built-in Web Speech API (vi-VN).
+ * Offline / Free-Tier Fallback TTS with Multi-Persona Support:
+ * - On Android (Capacitor native): uses custom VietnameseTtsPlugin bound to Google TTS
+ *   (com.google.android.tts) with automatic male/female Vietnamese voice selection + persona pitch/rate.
+ * - On iOS (Capacitor native): uses @capacitor-community/text-to-speech with persona pitch/rate.
+ * - On Web / PWA: uses Web Speech API (vi-VN) with gender-aware voice matching + persona pitch/rate.
  */
 
 function isNativePlatform(): boolean {
@@ -38,16 +51,47 @@ export function isWebSpeechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
-function pickVietnameseVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+function pickVietnameseVoice(persona: VoicePersona): {
+  voice: SpeechSynthesisVoice | null;
+  matchedGender: boolean;
+} {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return { voice: null, matchedGender: false };
+  }
   const voices = window.speechSynthesis.getVoices();
   const viVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('vi'));
-  if (viVoices.length === 0) return null;
+  if (viVoices.length === 0) return { voice: null, matchedGender: false };
 
-  const preferred = viVoices.find((v) =>
-    /hoaimy|linh|google|natural|female|an/i.test(v.name)
+  const cfg = getPersonaConfig(persona);
+
+  if (cfg.gender === 'male') {
+    const maleVoice = viVoices.find((v) =>
+      /namminh|nam\b|\ban\b|male|vid|vif/i.test(v.name)
+    );
+    if (maleVoice) {
+      return { voice: maleVoice, matchedGender: true };
+    }
+    // If multiple vi voices exist, try picking a different one from index 0
+    if (viVoices.length > 1) {
+      return { voice: viVoices[viVoices.length - 1], matchedGender: false };
+    }
+    return { voice: viVoices[0], matchedGender: false };
+  }
+
+  const femaleVoice = viVoices.find((v) =>
+    /hoaimy|linh|female|nu|gft|vic|vie|google/i.test(v.name)
   );
-  return preferred || viVoices[0];
+  if (femaleVoice) {
+    if (persona === 'mom' && viVoices.length > 1) {
+      const altFemale = viVoices.find(
+        (v) => v !== femaleVoice && !/namminh|male|vid|vif/i.test(v.name)
+      );
+      if (altFemale) return { voice: altFemale, matchedGender: true };
+    }
+    return { voice: femaleVoice, matchedGender: true };
+  }
+
+  return { voice: viVoices[0], matchedGender: true };
 }
 
 export function stopWebSpeech(): void {
@@ -62,13 +106,23 @@ export function stopWebSpeech(): void {
   }
 }
 
-async function speakNativeUtterance(text: string, rate: number): Promise<void> {
+async function speakNativeUtterance(
+  text: string,
+  baseRate: number,
+  persona: VoicePersona
+): Promise<void> {
+  const cfg = getPersonaConfig(persona);
+  const effectiveRate = Math.max(0.65, Math.min(1.35, baseRate * cfg.rateMultiplier));
+
   if (isAndroidNative()) {
     try {
       await VietnameseTts.speak({
         text,
-        rate,
-        pitch: 1.05,
+        rate: effectiveRate,
+        pitch: cfg.nativeGenderMatchedPitch,
+        fallbackPitch: cfg.fallbackSingleVoicePitch,
+        persona: cfg.persona,
+        gender: cfg.gender,
       });
       return;
     } catch {
@@ -80,8 +134,8 @@ async function speakNativeUtterance(text: string, rate: number): Promise<void> {
     await TextToSpeech.speak({
       text,
       lang: 'vi-VN',
-      rate,
-      pitch: 1.05,
+      rate: effectiveRate,
+      pitch: cfg.fallbackSingleVoicePitch,
       volume: 1.0,
       category: 'playback',
     });
@@ -90,8 +144,8 @@ async function speakNativeUtterance(text: string, rate: number): Promise<void> {
     if (/language|locale|not supported/i.test(msg)) {
       await TextToSpeech.speak({
         text,
-        rate,
-        pitch: 1.05,
+        rate: effectiveRate,
+        pitch: cfg.fallbackSingleVoicePitch,
         volume: 1.0,
         category: 'playback',
       });
@@ -105,13 +159,14 @@ export function speakSingleText(
   text: string,
   rate = 1,
   onEnd?: () => void,
-  onError?: (message: string) => void
+  onError?: (message: string) => void,
+  persona: VoicePersona = 'teacher'
 ): void {
   if (isNativePlatform()) {
     void (async () => {
       try {
         stopWebSpeech();
-        await speakNativeUtterance(text, rate);
+        await speakNativeUtterance(text, rate, persona);
         onEnd?.();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -128,13 +183,17 @@ export function speakSingleText(
     return;
   }
 
+  const cfg = getPersonaConfig(persona);
+  const { voice, matchedGender } = pickVietnameseVoice(persona);
+
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = 'vi-VN';
-  utterance.rate = rate;
-  utterance.pitch = 1.05;
+  utterance.rate = Math.max(0.65, Math.min(1.35, rate * cfg.rateMultiplier));
+  utterance.pitch = matchedGender
+    ? cfg.nativeGenderMatchedPitch
+    : cfg.fallbackSingleVoicePitch;
 
-  const voice = pickVietnameseVoice();
   if (voice) utterance.voice = voice;
 
   utterance.onend = () => onEnd?.();
@@ -151,7 +210,8 @@ export function speakLinesSequentially(
   rate: number,
   onLineStart: (index: number) => void,
   onComplete: () => void,
-  onError?: (message: string) => void
+  onError?: (message: string) => void,
+  persona: VoicePersona = 'teacher'
 ): () => void {
   if (lines.length === 0) {
     onComplete();
@@ -159,6 +219,9 @@ export function speakLinesSequentially(
   }
 
   let cancelled = false;
+  const cfg = getPersonaConfig(persona);
+  const pauseBetweenLinesMs =
+    persona === 'grandma' || persona === 'grandpa' ? 320 : 220;
 
   if (isNativePlatform()) {
     void (async () => {
@@ -167,10 +230,10 @@ export function speakLinesSequentially(
         for (let idx = 0; idx < lines.length; idx++) {
           if (cancelled) return;
           onLineStart(idx);
-          await speakNativeUtterance(lines[idx], rate);
+          await speakNativeUtterance(lines[idx], rate, persona);
           if (cancelled) return;
           if (idx < lines.length - 1) {
-            await new Promise((resolve) => setTimeout(resolve, 220));
+            await new Promise((resolve) => setTimeout(resolve, pauseBetweenLinesMs));
           }
         }
         if (!cancelled) {
@@ -207,17 +270,19 @@ export function speakLinesSequentially(
     }
 
     onLineStart(idx);
+    const { voice, matchedGender } = pickVietnameseVoice(persona);
     const utterance = new SpeechSynthesisUtterance(lines[idx]);
     utterance.lang = 'vi-VN';
-    utterance.rate = rate;
-    utterance.pitch = 1.06;
+    utterance.rate = Math.max(0.65, Math.min(1.35, rate * cfg.rateMultiplier));
+    utterance.pitch = matchedGender
+      ? cfg.nativeGenderMatchedPitch
+      : cfg.fallbackSingleVoicePitch;
 
-    const voice = pickVietnameseVoice();
     if (voice) utterance.voice = voice;
 
     utterance.onend = () => {
       if (!cancelled) {
-        setTimeout(() => speakAt(idx + 1), 220);
+        setTimeout(() => speakAt(idx + 1), pauseBetweenLinesMs);
       }
     };
     utterance.onerror = () => {

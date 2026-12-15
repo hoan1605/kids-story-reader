@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Mic, Square, Trash2, Check, Volume2, X } from 'lucide-react';
+import { Mic, Square, Trash2, Heart, Volume2, X } from 'lucide-react';
 import {
   FAMILY_PROFILES,
   type FamilyRecordingRecord,
@@ -10,6 +10,7 @@ import { deleteFamilyRecording, saveFamilyRecording } from '../services/db';
 interface FamilyVoicePanelProps {
   bookId: string;
   mode: 'poem' | 'story';
+  initialRole?: FamilyRole;
   recordings: FamilyRecordingRecord[];
   onRecordingsChanged: (savedRole?: FamilyRole) => Promise<void>;
   onSelectRoleToPlay: (role: FamilyRole) => void;
@@ -40,17 +41,22 @@ function formatSeconds(sec: number): string {
 export function FamilyVoicePanel({
   bookId,
   mode,
+  initialRole = 'mom',
   recordings,
   onRecordingsChanged,
   onSelectRoleToPlay,
   onPauseMainAudio,
   onClose,
 }: FamilyVoicePanelProps) {
-  const [selectedRole, setSelectedRole] = useState<FamilyRole>('mom');
+  const [selectedRole, setSelectedRole] = useState<FamilyRole>(initialRole);
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedRole(initialRole);
+  }, [initialRole]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -141,7 +147,9 @@ export function FamilyVoicePanel({
 
         await saveFamilyRecording(record);
         await onRecordingsChanged(selectedRole);
-        setSavedNotice(`Đã lưu ${currentProfile.label} (${formatSeconds(duration)}) ✓`);
+        setSavedNotice(
+          `Đã lưu giọng thật ${currentProfile.label} (${formatSeconds(duration)}) ❤️`
+        );
       };
 
       mediaRecorderRef.current = recorder;
@@ -175,7 +183,9 @@ export function FamilyVoicePanel({
     if (!currentRecording) return;
     await deleteFamilyRecording(currentRecording.id);
     await onRecordingsChanged();
-    setSavedNotice(`Đã xóa bản thu ${currentProfile.label}.`);
+    setSavedNotice(
+      `Đã xóa bản thu thật ${currentProfile.label} – tự động dùng lại giọng mẫu của app.`
+    );
   };
 
   return (
@@ -187,10 +197,10 @@ export function FamilyVoicePanel({
           </span>
           <div>
             <h3 className="text-sm font-extrabold text-slate-800">
-              Thu âm giọng người thân ({mode === 'poem' ? 'Bài thơ' : 'Câu chuyện'})
+              Thu giọng thật người thân ({mode === 'poem' ? 'Bài thơ' : 'Câu chuyện'})
             </h3>
             <p className="text-[11px] font-medium text-slate-500">
-              Chọn người đọc rồi bấm thu âm – nhìn chữ bên dưới để đọc cho bé nghe nhé!
+              App đã có sẵn giọng mẫu Mẹ, Bố, Bà, Ông. Khi rảnh bạn thu giọng thật để thay thế nhé!
             </p>
           </div>
         </div>
@@ -229,13 +239,16 @@ export function FamilyVoicePanel({
               }`}
             >
               {hasRec && (
-                <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-white">
-                  <Check className="h-2.5 w-2.5" />
+                <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-white">
+                  <Heart className="h-2.5 w-2.5 fill-current" />
                 </span>
               )}
               <span className="text-xl">{profile.emoji}</span>
               <span className="mt-0.5 text-xs font-extrabold text-slate-700">
                 {profile.shortLabel}
+              </span>
+              <span className="text-[10px] font-semibold text-slate-400">
+                {hasRec ? 'Giọng thật' : 'Giọng mẫu'}
               </span>
             </button>
           );
@@ -252,8 +265,8 @@ export function FamilyVoicePanel({
           >
             <Mic className="h-4 w-4" />
             {currentRecording
-              ? `Thu lại ${currentProfile.label}`
-              : `Bắt đầu thu ${currentProfile.label}`}
+              ? `Thu lại giọng thật ${currentProfile.label}`
+              : `Thu giọng thật ${currentProfile.label}`}
           </button>
         ) : (
           <button

@@ -14,17 +14,21 @@ import {
   WifiOff,
   Mic,
   Heart,
+  Sparkles,
 } from 'lucide-react';
 import {
-  FAMILY_PROFILES,
+  VOICE_PERSONAS,
+  getPersonaConfig,
   type AppSettings,
   type BookRecord,
   type FamilyRecordingRecord,
   type FamilyRole,
   type SpeechRate,
+  type VoicePersona,
 } from '../types/story';
 import { getPalette } from '../utils/theme';
 import { getFamilyRecordings } from '../services/db';
+import { getBundledDemoVoiceUrl, hasBundledDemoVoice } from '../services/demoVoices';
 import { getOrGenerateGeminiTts } from '../services/geminiTts';
 import {
   speakLinesSequentially,
@@ -67,19 +71,26 @@ export function ReaderView({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [activeLineIdx, setActiveLineIdx] = useState<number>(-1);
-  const [statusLabel, setStatusLabel] = useState<string>('Chạm nút Phát để nghe');
-  const [audioSourceKind, setAudioSourceKind] = useState<'ai' | 'offline' | 'family' | null>(null);
+  const [statusLabel, setStatusLabel] = useState<string>(
+    'Chọn Cô giáo, Mẹ, Bố, Bà, Ông để nghe ngay'
+  );
+  const [audioSourceKind, setAudioSourceKind] = useState<
+    'ai' | 'offline' | 'family' | 'demo' | null
+  >(null);
   const [cachedWavBlob, setCachedWavBlob] = useState<Blob | null>(null);
   const [familyRecordings, setFamilyRecordings] = useState<FamilyRecordingRecord[]>([]);
-  const [selectedVoiceSource, setSelectedVoiceSource] = useState<'auto' | FamilyRole>('auto');
   const [showRecorder, setShowRecorder] = useState(false);
+
+  const selectedPersona: VoicePersona = settings.voicePersona || 'teacher';
+  const activePersonaCfg = getPersonaConfig(selectedPersona);
+  const hasDemoForBook = hasBundledDemoVoice(book.id);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const stopWebSpeechRef = useRef<(() => void) | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // Proportional character weights for smooth line highlighting during full-poem WAV playback
+  // Proportional character weights for smooth line highlighting during full-poem audio playback
   const lineTimings = useMemo(() => {
     const weights = book.lines.map((l) => Math.max(6, l.text.length + 5));
     const total = weights.reduce((acc, w) => acc + w, 0);
@@ -121,16 +132,11 @@ export function ReaderView({
     async (preferRole?: FamilyRole) => {
       const list = await getFamilyRecordings(book.id, mode);
       setFamilyRecordings(list);
-      if (preferRole && list.some((r) => r.role === preferRole)) {
-        setSelectedVoiceSource(preferRole);
-      } else if (
-        selectedVoiceSource !== 'auto' &&
-        !list.some((r) => r.role === selectedVoiceSource)
-      ) {
-        setSelectedVoiceSource('auto');
+      if (preferRole) {
+        onUpdateSettings({ voicePersona: preferRole });
       }
     },
-    [book.id, mode, selectedVoiceSource]
+    [book.id, mode, onUpdateSettings]
   );
 
   useEffect(() => {
@@ -138,9 +144,6 @@ export function ReaderView({
     void getFamilyRecordings(book.id, mode).then((list) => {
       if (!active) return;
       setFamilyRecordings(list);
-      setSelectedVoiceSource((prev) =>
-        prev !== 'auto' && !list.some((r) => r.role === prev) ? 'auto' : prev
-      );
     });
     return () => {
       active = false;
@@ -174,9 +177,12 @@ export function ReaderView({
   }, [activeLineIdx]);
 
   const playWithWebSpeechFallback = useCallback(
-    (targetMode: ContentMode, reasonNote?: string) => {
+    (targetMode: ContentMode, persona: VoicePersona, reasonNote?: string) => {
+      const cfg = getPersonaConfig(persona);
       setAudioSourceKind('offline');
-      setStatusLabel(reasonNote || 'Đang đọc bằng giọng thiết bị (Offline)');
+      setStatusLabel(
+        reasonNote || `Đang đọc bằng ${cfg.label} (Giọng thiết bị – thu lại sau nếu muốn)`
+      );
       setIsPlaying(true);
 
       let hadError = false;
@@ -196,11 +202,12 @@ export function ReaderView({
             setActiveLineIdx(-1);
             soundEngine.stopLullaby();
             if (!hadError) {
-              setStatusLabel('Đã đọc xong bài thơ');
+              setStatusLabel(`Đã đọc xong bài thơ (${cfg.label})`);
             }
             onTrackEnded?.();
           },
-          handleSpeechError
+          handleSpeechError,
+          persona
         );
       } else {
         speakSingleText(
@@ -210,22 +217,23 @@ export function ReaderView({
             setIsPlaying(false);
             soundEngine.stopLullaby();
             if (!hadError) {
-              setStatusLabel('Đã kể xong câu chuyện');
+              setStatusLabel(`Đã kể xong câu chuyện (${cfg.label})`);
             }
             onTrackEnded?.();
           },
-          handleSpeechError
+          handleSpeechError,
+          persona
         );
       }
     },
     [book.lines, book.storyAdaptation, settings.speechRate, onTrackEnded]
   );
 
-  const playAudioBlob = useCallback(
+  const playAudioUrlOrBlob = useCallback(
     async (
-      blob: Blob,
+      source: Blob | string,
       targetMode: ContentMode,
-      sourceKind: 'ai' | 'family',
+      sourceKind: 'ai' | 'family' | 'demo',
       playingText: string,
       endedText: string
     ) => {
@@ -233,9 +241,16 @@ export function ReaderView({
 
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
       }
-      const url = URL.createObjectURL(blob);
-      audioUrlRef.current = url;
+
+      let url: string;
+      if (typeof source === 'string') {
+        url = source;
+      } else {
+        url = URL.createObjectURL(source);
+        audioUrlRef.current = url;
+      }
 
       const audio = new Audio(url);
       audio.playbackRate = settings.speechRate;
@@ -243,7 +258,7 @@ export function ReaderView({
 
       audio.ontimeupdate = () => {
         if (targetMode !== 'poem' || !audio.duration || !Number.isFinite(audio.duration)) return;
-        const titleFraction = sourceKind === 'ai' ? 0.08 : 0.02;
+        const titleFraction = sourceKind === 'family' ? 0.02 : 0.12;
         const progress = audio.currentTime / audio.duration;
         if (progress < titleFraction) {
           setActiveLineIdx(0);
@@ -274,93 +289,108 @@ export function ReaderView({
   );
 
   const startPlayback = useCallback(
-    async (targetMode: ContentMode, overrideVoice?: 'auto' | FamilyRole) => {
+    async (targetMode: ContentMode, overridePersona?: VoicePersona) => {
       stopAllPlayback();
 
-      const voiceChoice = overrideVoice ?? selectedVoiceSource;
-      if (voiceChoice !== 'auto') {
+      const persona = overridePersona ?? selectedPersona;
+      const personaCfg = getPersonaConfig(persona);
+
+      // 1. User's real recorded family voice (highest priority when recorded)
+      if (persona !== 'teacher') {
         const rec = familyRecordings.find(
-          (r) => r.role === voiceChoice && r.mode === targetMode
+          (r) => r.role === persona && r.mode === targetMode
         );
         if (rec) {
-          const profile = FAMILY_PROFILES.find((p) => p.role === voiceChoice);
           try {
-            await playAudioBlob(
+            await playAudioUrlOrBlob(
               rec.blob,
               targetMode,
               'family',
-              `Đang phát ${profile?.label ?? 'giọng người thân'} ❤️`,
-              `Đã nghe xong ${profile?.label ?? 'bản thu'} ❤️`
+              `Đang phát ${personaCfg.label} (Giọng thật đã thu ❤️)`,
+              `Đã nghe xong ${personaCfg.label} ❤️`
             );
             return;
           } catch {
-            setStatusLabel('Không phát được bản thu – chuyển sang giọng đọc mặc định');
+            setStatusLabel('Không phát được bản thu – chuyển sang giọng mẫu');
           }
         }
       }
 
-      const fullText =
-        targetMode === 'poem'
-          ? `${book.title}.\n\n${book.lines.map((l) => l.text).join('\n')}`
-          : `${book.title}.\n\n${book.storyAdaptation}`;
-
+      // 2. Gemini AI TTS (if API Key configured & online & not preferring offline)
       const useGemini =
         Boolean(settings.apiKey.trim()) &&
         !settings.preferOfflineSpeech &&
         navigator.onLine;
 
-      if (!useGemini) {
-        playWithWebSpeechFallback(
-          targetMode,
-          !navigator.onLine
-            ? 'Mất mạng – đang dùng giọng offline'
-            : !settings.apiKey.trim()
-              ? 'Đang dùng giọng thiết bị (thêm API Key hoặc thu âm để hay hơn)'
-              : 'Đang đọc bằng giọng thiết bị'
-        );
-        return;
+      if (useGemini) {
+        const fullText =
+          targetMode === 'poem'
+            ? `${book.title}.\n\n${book.lines.map((l) => l.text).join('\n')}`
+            : `${book.title}.\n\n${book.storyAdaptation}`;
+
+        setIsLoadingAudio(true);
+        setStatusLabel(`${personaCfg.emoji} ${personaCfg.label} AI đang chuẩn bị giọng đọc...`);
+
+        try {
+          const res = await getOrGenerateGeminiTts({
+            apiKey: settings.apiKey,
+            bookId: book.id,
+            kind: targetMode,
+            text: fullText,
+            voice: settings.ttsVoice,
+            persona,
+            readingStyle: settings.readingStyle,
+            model: settings.ttsModel,
+          });
+
+          setCachedWavBlob(res.blob);
+          await playAudioUrlOrBlob(
+            res.blob,
+            targetMode,
+            'ai',
+            res.fromCache
+              ? `Đang phát ${personaCfg.label} AI (đã lưu offline ✓)`
+              : `Đang phát ${personaCfg.label} AI tiếng Việt`,
+            `Đã đọc xong (${personaCfg.label} AI) ✓`
+          );
+          return;
+        } catch {
+          setIsLoadingAudio(false);
+          // Fall through smoothly to bundled demo voice or multi-persona native TTS
+        }
       }
 
-      setIsLoadingAudio(true);
-      setStatusLabel('Cô giáo AI đang chuẩn bị giọng đọc...');
-
-      try {
-        const res = await getOrGenerateGeminiTts({
-          apiKey: settings.apiKey,
-          bookId: book.id,
-          kind: targetMode,
-          text: fullText,
-          voice: settings.ttsVoice,
-          readingStyle: settings.readingStyle,
-          model: settings.ttsModel,
-        });
-
-        setCachedWavBlob(res.blob);
-        await playAudioBlob(
-          res.blob,
-          targetMode,
-          'ai',
-          res.fromCache
-            ? 'Đang phát giọng AI (đã lưu offline ✓)'
-            : 'Đang phát giọng đọc AI tiếng Việt',
-          res.fromCache ? 'Đã lưu offline ✓' : 'Đọc xong rồi! Bé ngoan quá!'
-        );
-      } catch (err) {
-        setIsLoadingAudio(false);
-        const msg = err instanceof Error ? err.message : '';
-        const note = msg.includes('429')
-          ? 'Tạm hết lượt Free Tier TTS – chuyển sang giọng máy'
-          : 'Không gọi được giọng AI – chuyển sang giọng máy';
-        playWithWebSpeechFallback(targetMode, note);
+      // 3. Pre-bundled distinct Vietnamese Demo Voices on sample books (instant, offline, 5 distinct voices!)
+      const demoUrl = getBundledDemoVoiceUrl(book.id, targetMode, persona);
+      if (demoUrl) {
+        try {
+          await playAudioUrlOrBlob(
+            demoUrl,
+            targetMode,
+            'demo',
+            `Đang phát ${personaCfg.label} (Giọng mẫu thử – bấm Thu giọng thật để đổi sau)`,
+            `Đã đọc xong bằng ${personaCfg.label} (Giọng mẫu)`
+          );
+          return;
+        } catch {
+          // Fall through to native TTS if asset failed
+        }
       }
+
+      // 4. Native Android Google TTS / Web Speech multi-persona fallback (works for any newly scanned book!)
+      playWithWebSpeechFallback(
+        targetMode,
+        persona,
+        `Đang đọc bằng ${personaCfg.label} (${!navigator.onLine ? 'Offline' : 'Giọng máy đa vai'})`
+      );
     },
     [
       stopAllPlayback,
-      selectedVoiceSource,
+      selectedPersona,
       familyRecordings,
-      playAudioBlob,
-      book,
+      playAudioUrlOrBlob,
       settings,
+      book,
       playWithWebSpeechFallback,
     ]
   );
@@ -383,6 +413,12 @@ export function ReaderView({
     }
   };
 
+  const handleSelectPersona = (persona: VoicePersona) => {
+    onUpdateSettings({ voicePersona: persona });
+    setCachedWavBlob(null);
+    void startPlayback(mode, persona);
+  };
+
   const handleSwitchMode = (nextMode: ContentMode) => {
     if (nextMode === mode) return;
     stopAllPlayback();
@@ -397,24 +433,46 @@ export function ReaderView({
     stopAllPlayback();
     soundEngine.playTapPop();
     setActiveLineIdx(index);
-    setStatusLabel(`Đang đọc câu ${index + 1}...`);
-    speakSingleText(lineText, settings.speechRate, () => {
-      setActiveLineIdx(-1);
-      setStatusLabel('Chạm vào câu bất kỳ để nghe lại');
-    });
+    setStatusLabel(`${activePersonaCfg.emoji} ${activePersonaCfg.shortLabel} đọc câu ${index + 1}...`);
+    speakSingleText(
+      lineText,
+      settings.speechRate,
+      () => {
+        setActiveLineIdx(-1);
+        setStatusLabel('Chạm vào câu bất kỳ để nghe lại');
+      },
+      undefined,
+      selectedPersona
+    );
   };
 
   const handleDownloadWav = async () => {
     if (cachedWavBlob) {
       triggerBlobDownload(
         cachedWavBlob,
-        `${sanitizeFilename(book.title)}-${mode}.wav`
+        `${sanitizeFilename(book.title)}-${mode}-${selectedPersona}.wav`
       );
       return;
     }
 
+    const demoUrl = getBundledDemoVoiceUrl(book.id, mode, selectedPersona);
+    if (!settings.apiKey.trim() && demoUrl) {
+      try {
+        const resp = await fetch(demoUrl);
+        const blob = await resp.blob();
+        triggerBlobDownload(
+          blob,
+          `${sanitizeFilename(book.title)}-${mode}-${selectedPersona}.mp3`
+        );
+        setStatusLabel(`Đã tải file giọng mẫu ${activePersonaCfg.label} ✓`);
+        return;
+      } catch {
+        // Ignore and show message below
+      }
+    }
+
     if (!settings.apiKey.trim()) {
-      setStatusLabel('Cần nhập Gemini API Key để tạo & tải file .wav');
+      setStatusLabel('Cần nhập Gemini API Key để tạo & tải file .wav cho sách mới');
       return;
     }
 
@@ -432,11 +490,15 @@ export function ReaderView({
         kind: mode,
         text: fullText,
         voice: settings.ttsVoice,
+        persona: selectedPersona,
         readingStyle: settings.readingStyle,
         model: settings.ttsModel,
       });
       setCachedWavBlob(res.blob);
-      triggerBlobDownload(res.blob, `${sanitizeFilename(book.title)}-${mode}.wav`);
+      triggerBlobDownload(
+        res.blob,
+        `${sanitizeFilename(book.title)}-${mode}-${selectedPersona}.wav`
+      );
       setStatusLabel('Đã tải file âm thanh .wav ✓');
     } catch {
       setStatusLabel('Chưa tải được file .wav – kiểm tra mạng hoặc API Key');
@@ -564,12 +626,16 @@ export function ReaderView({
                 </div>
               )}
               <span className="truncate text-sm font-extrabold text-slate-800">
-                {isPlaying ? 'Cô giáo đang đọc cho bé nghe...' : 'Bấm nút to để nghe đọc'}
+                {isPlaying
+                  ? `${activePersonaCfg.emoji} ${activePersonaCfg.label} đang ${mode === 'poem' ? 'đọc thơ' : 'kể chuyện'}...`
+                  : `Đang chọn: ${activePersonaCfg.emoji} ${activePersonaCfg.label} (${activePersonaCfg.desc})`}
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
               {audioSourceKind === 'family' ? (
                 <Heart className="h-3.5 w-3.5 shrink-0 fill-rose-500 text-rose-500" />
+              ) : audioSourceKind === 'demo' ? (
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
               ) : audioSourceKind === 'ai' ? (
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
               ) : audioSourceKind === 'offline' ? (
@@ -582,64 +648,84 @@ export function ReaderView({
           </div>
         </div>
 
-        {/* Voice Source Pills: AI/System + Recorded Family Voices + Record button */}
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={() => {
-              stopAllPlayback();
-              setSelectedVoiceSource('auto');
-              setStatusLabel('Đã chọn giọng AI / Thiết bị');
-            }}
-            className={`inline-flex min-h-[38px] items-center gap-1 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
-              selectedVoiceSource === 'auto'
-                ? 'border-amber-400 bg-amber-50 text-amber-900'
-                : 'border-slate-100 bg-slate-50 text-slate-600'
-            }`}
-          >
-            ✨ {settings.apiKey.trim() ? 'Cô giáo AI' : 'Giọng máy'}
-          </button>
+        {/* Always-Visible 5-Persona Voice Picker: Cô giáo + Mẹ + Bố + Bà + Ông */}
+        <div className="mt-3.5 border-t border-slate-100 pt-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-slate-700">
+              🎙️ Chọn giọng người đọc (chạm để đổi giọng ngay):
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowRecorder((s) => !s)}
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-extrabold transition active:scale-95 ${
+                showRecorder
+                  ? 'border-rose-500 bg-rose-500 text-white'
+                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+              }`}
+            >
+              <Mic className="h-3 w-3" />
+              Thu giọng thật
+            </button>
+          </div>
 
-          {familyRecordings.map((rec) => {
-            const profile = FAMILY_PROFILES.find((p) => p.role === rec.role);
-            if (!profile) return null;
-            const active = selectedVoiceSource === rec.role;
-            return (
-              <button
-                key={rec.id}
-                type="button"
-                onClick={() => {
-                  setSelectedVoiceSource(rec.role);
-                  void startPlayback(mode, rec.role);
-                }}
-                className={`inline-flex min-h-[38px] items-center gap-1 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
-                  active
-                    ? 'border-rose-400 bg-rose-50 text-rose-800'
-                    : 'border-rose-100 bg-white text-slate-700 hover:border-rose-200'
-                }`}
-              >
-                <span>{profile.emoji}</span>
-                {profile.label}
-              </button>
-            );
-          })}
+          <div className="grid grid-cols-5 gap-1.5">
+            {VOICE_PERSONAS.map((p) => {
+              const isSelected = selectedPersona === p.persona;
+              const hasRealRecording =
+                p.persona !== 'teacher' &&
+                familyRecordings.some((r) => r.role === p.persona);
 
-          <button
-            type="button"
-            onClick={() => setShowRecorder((s) => !s)}
-            className={`ml-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl border-2 px-3 py-1 text-xs font-extrabold transition active:scale-95 ${
-              showRecorder
-                ? 'border-rose-400 bg-rose-500 text-white'
-                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-            }`}
-          >
-            <Mic className="h-3.5 w-3.5" />
-            Thu giọng nhà
-          </button>
+              let badgeLabel = settings.apiKey.trim()
+                ? 'AI'
+                : hasDemoForBook
+                  ? 'Mẫu'
+                  : 'Máy';
+              if (hasRealRecording) {
+                badgeLabel = 'Thật';
+              }
+
+              return (
+                <button
+                  key={p.persona}
+                  type="button"
+                  onClick={() => handleSelectPersona(p.persona)}
+                  className={`relative flex min-h-[68px] flex-col items-center justify-center rounded-2xl border-2 px-1 py-2 text-center transition active:scale-95 ${
+                    isSelected
+                      ? 'border-amber-400 bg-amber-50 text-amber-950 shadow-xs ring-2 ring-amber-200/70'
+                      : 'border-slate-100 bg-slate-50/80 text-slate-700 hover:border-amber-200 hover:bg-white'
+                  }`}
+                >
+                  {hasRealRecording && (
+                    <span
+                      className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-white"
+                      title="Đã thu giọng thật"
+                    >
+                      <Heart className="h-2.5 w-2.5 fill-current" />
+                    </span>
+                  )}
+                  <span className="text-xl leading-none">{p.emoji}</span>
+                  <span className="mt-1 text-[11px] leading-tight font-extrabold">
+                    {p.shortLabel}
+                  </span>
+                  <span
+                    className={`mt-0.5 rounded-full px-1.5 py-0.2 text-[9px] font-bold ${
+                      hasRealRecording
+                        ? 'bg-rose-100 text-rose-700'
+                        : isSelected
+                          ? 'bg-amber-200/80 text-amber-900'
+                          : 'bg-white text-slate-400'
+                    }`}
+                  >
+                    {badgeLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Speed + Music Box + Download WAV */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
           <div className="flex items-center gap-1 rounded-2xl bg-slate-100 p-1">
             {SPEED_OPTIONS.map((opt) => (
               <button
@@ -680,7 +766,7 @@ export function ReaderView({
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border-2 border-slate-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50 active:scale-95 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
-              Tải .wav
+              Tải file
             </button>
           </div>
         </div>
@@ -691,10 +777,11 @@ export function ReaderView({
         <FamilyVoicePanel
           bookId={book.id}
           mode={mode}
+          initialRole={selectedPersona !== 'teacher' ? selectedPersona : 'mom'}
           recordings={familyRecordings}
           onRecordingsChanged={refreshFamilyRecordings}
           onSelectRoleToPlay={(role) => {
-            setSelectedVoiceSource(role);
+            onUpdateSettings({ voicePersona: role });
             void startPlayback(mode, role);
           }}
           onPauseMainAudio={stopAllPlayback}
